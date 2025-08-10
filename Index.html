@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ESP32 Robot Control</title>
+  <link rel="manifest" href="/manifest.json">
+  <style>
+    :root{--bg:#0f1724;--card:#111827;--accent:#06b6d4;--muted:#9ca3af;color-scheme:dark}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;background:var(--bg);color:#fff}
+    .wrap{max-width:900px;margin:12px auto;padding:12px}
+    header{display:flex;gap:12px;align-items:center;justify-content:space-between}
+    h1{font-size:18px;margin:0}
+    .card{background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);padding:12px;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,0.6);margin-top:12px}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    .col{flex:1;min-width:220px}
+    input,button,select{padding:8px;border-radius:8px;border:0;background:#0b1220;color:#fff}
+    button{cursor:pointer}
+    .status{font-size:13px;color:var(--muted)}
+    .controls{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:center}
+    .big{grid-column:span 3}
+    .telemetry{display:flex;gap:8px;flex-wrap:wrap}
+    .telemetry .item{background:#0a0f16;padding:8px;border-radius:8px;min-width:120px}
+    #joystick{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;justify-items:center;align-items:center}
+    .btn-dir{width:72px;height:48px;border-radius:12px;background:#07202a}
+    #map{height:160px;background:#051016;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--muted)}
+    .footer{font-size:12px;color:var(--muted);margin-top:12px}
+    #voiceBtn{background:linear-gradient(90deg,var(--accent),#7c3aed);padding:10px;border-radius:999px}
+    #connectRow{display:flex;gap:8px}
+    @media(max-width:560px){.controls{grid-template-columns:1fr 1fr} .big{grid-column:span 2}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>ESP32 Robot Control</h1>
+        <div class="status" id="connStatus">Disconnected</div>
+      </div>
+      <div style="text-align:right">
+        <div id="batteryBadge" class="status">Battery: --%</div>
+        <div class="status" id="ipShow">Not connected</div>
+      </div>
+    </header>
+
+    <div class="card">
+      <div id="connectRow">
+        <input id="wsUrl" placeholder="ws://192.168.4.1:81" style="flex:1" />
+        <button id="btnConnect">Connect</button>
+        <button id="btnDisconnect">Disconnect</button>
+      </div>
+
+      <div class="row">
+        <div class="col card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong>Manual Controls</strong>
+            <div style="display:flex;gap:6px;align-items:center">
+              <label style="font-size:13px;color:var(--muted)">Speed</label>
+              <input id="speed" type="range" min="0" max="100" value="60" style="width:120px">
+            </div>
+          </div>
+
+          <div class="controls" style="margin-top:10px">
+            <div></div>
+            <button class="btn-dir" data-cmd="forward">↑</button>
+            <div></div>
+
+            <button class="btn-dir" data-cmd="left">←</button>
+            <button class="btn-dir" data-cmd="stop">●</button>
+            <button class="btn-dir" data-cmd="right">→</button>
+
+            <div></div>
+            <button class="btn-dir" data-cmd="backward">↓</button>
+            <div></div>
+
+            <div class="big" style="display:flex;gap:8px;margin-top:8px">
+              <button id="btnAuto" style="flex:1">Toggle Autonomous</button>
+              <button id="btnDock" style="flex:1">Dock</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="col card">
+          <strong>Telemetry</strong>
+          <div class="telemetry" style="margin-top:8px">
+            <div class="item">Distance: <span id="distance">--</span> cm</div>
+            <div class="item">Battery: <span id="battery">--</span> %</div>
+            <div class="item">Mode: <span id="mode">--</span></div>
+            <div class="item">Motors: <span id="motors">--</span></div>
+          </div>
+
+          <div id="map" style="margin-top:10px">Map / LIDAR view</div>
+
+          <div style="margin-top:10px;display:flex;gap:8px">
+            <input id="rawSend" placeholder='{"type":"log","msg":"hi"}' style="flex:1"/>
+            <button id="sendRaw">Send</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:12px;display:flex;gap:8px;align-items:center">
+        <button id="voiceBtn">Hold to Talk</button>
+        <div style="flex:1">
+          <div style="font-size:13px;color:var(--muted)">Voice result:</div>
+          <div id="voiceText" style="padding:8px;background:#061018;border-radius:6px;margin-top:6px">--</div>
+        </div>
+      </div>
+
+    </div>
+
+    <div class="footer">Hints: Connect to ESP32 WebSocket server (same WiFi). Use ws://IP:PORT. Use Web Speech in Chrome/Edge Android.</div>
+  </div>
+
+<script>
+/* Simple WebSocket client + UI glue
+   Expected JSON schema:
+   - Commands -> {type:'command', action:'move', payload:{direction:'forward', speed:0.6}}
+   - Telemetry -> {type:'telemetry', battery:82, distance:120, mode:'manual', motors:[...]}
+*/
+let ws = null;
+const statusEl = document.getElementById('connStatus');
+const ipShow = document.getElementById('ipShow');
+const btnConnect = document.getElementById('btnConnect');
+const btnDisconnect = document.getElementById('btnDisconnect');
+const wsUrlInput = document.getElementById('wsUrl');
+
+const distanceEl = document.getElementById('distance');
+const batteryEl = document.getElementById('battery');
+const batteryBadge = document.getElementById('batteryBadge');
+const modeEl = document.getElementById('mode');
+const motorsEl = document.getElementById('motors');
+
+function setStatus(s, color){
+  statusEl.textContent = s;
+  statusEl.style.color = color || '#fff';
+}
+
+btnConnect.onclick = () => {
+  const url = wsUrlInput.value.trim();
+  if(!url){alert('Enter WebSocket URL (ws://IP:PORT)'); return;}
+  connectWS(url);
+};
+
+btnDisconnect.onclick = () => {
+  if(ws) ws.close();
+};
+
+function connectWS(url){
+  try{
+    ws = new WebSocket(url);
+  }catch(e){ alert('Bad URL'); return;}
+  setStatus('Connecting...', '#f59e0b');
+  ipShow.textContent = url;
+  ws.onopen = () => {
+    setStatus('Connected', '#10b981');
+    console.log('WS open');
+    sendPing();
+  };
+  ws.onmessage = (ev) => {
+    try{
+      const j = JSON.parse(ev.data);
+      handleMsg(j);
+    }catch(e){
+      console.log('raw', ev.data);
+    }
+  };
+  ws.onclose = () => {
+    setStatus('Disconnected','#ef4444');
+  };
+  ws.onerror = (e) => {
+    setStatus('Error','#ef4444');
+    console.error(e);
+  };
+}
+
+function sendJSON(obj){
+  if(!ws || ws.readyState !== WebSocket.OPEN){ setStatus('Not connected','#ef4444'); return;}
+  ws.send(JSON.stringify(obj));
+}
+
+function sendCommand(action, payload){
+  const msg = {type:'command', action, payload: payload || {}};
+  sendJSON(msg);
+}
+
+document.querySelectorAll('.btn-dir').forEach(b=>{
+  b.addEventListener('touchstart',(e)=>{ e.preventDefault(); const cmd = b.dataset.cmd; handleDir(cmd);});
+  b.addEventListener('mousedown',(e)=>{ e.preventDefault(); const cmd = b.dataset.cmd; handleDir(cmd);});
+});
+
+function handleDir(cmd){
+  const speed = parseInt(document.getElementById('speed').value)/100;
+  if(cmd==='stop') sendCommand('stop',{});
+  else {
+    sendCommand('move',{direction:cmd, speed});
+  }
+}
+
+/* Extra action buttons */
+document.getElementById('btnAuto').onclick = () => {
+  sendCommand('toggle_autonomous', {});
+};
+document.getElementById('btnDock').onclick = () => {
+  sendCommand('dock', {});
+};
+
+/* Raw send */
+document.getElementById('sendRaw').onclick = () => {
+  try{
+    const obj = JSON.parse(document.getElementById('rawSend').value);
+    sendJSON(obj);
+  }catch(e){ alert('Invalid JSON'); }
+}
+
+/* Telemetry handler */
+function handleMsg(j){
+  if(j.type === 'telemetry'){
+    if('distance' in j) distanceEl.textContent = j.distance;
+    if('battery' in j){ batteryEl.textContent = j.battery; batteryBadge.textContent = 'Battery: '+j.battery+'%'; }
+    if('mode' in j) modeEl.textContent = j.mode;
+    if(Array.isArray(j.motors)) motorsEl.textContent = j.motors.join(',');
+  } else if(j.type === 'map_update'){
+    // placeholder: draw map if needed
+    document.getElementById('map').textContent = 'Map points: '+(j.data?j.data.length:0);
+  } else if(j.type === 'log'){
+    console.log('log', j.message);
+  }
+}
+
+/* ping to keepalive */
+function sendPing(){ if(ws && ws.readyState===1) ws.send(JSON.stringify({type:'ping'})); setTimeout(sendPing,15000); }
+
+/* Voice recognition (Web Speech API) */
+const voiceBtn = document.getElementById('voiceBtn');
+const voiceText = document.getElementById('voiceText');
+let recognition = null;
+if('webkitSpeechRecognition' in window || 'SpeechRecognition' in window){
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  recognition = new SR();
+  recognition.lang = 'ms-MY'; // prefer Malay, fallback handled by browser
+  recognition.interimResults = false;
+  recognition.maxAlternatives = 1;
+  recognition.onresult = (e)=>{
+    const text = e.results[0][0].transcript;
+    voiceText.textContent = text;
+    // confirm then send
+    sendCommand('voice',{text});
+  };
+  recognition.onerror = (e)=>{ console.error(e); voiceText.textContent = 'Voice error'; };
+}else{
+  voiceBtn.style.display='none';
+}
+
+/* press-and-hold voice */
+let voiceTimer=null;
+voiceBtn.addEventListener('touchstart', ()=>{ if(recognition) recognition.start(); voiceBtn.textContent='Listening...'; });
+voiceBtn.addEventListener('mousedown', ()=>{ if(recognition) recognition.start(); voiceBtn.textContent='Listening...'; });
+voiceBtn.addEventListener('mouseup', ()=>{ if(recognition) recognition.stop(); voiceBtn.textContent='Hold to Talk'; });
+voiceBtn.addEventListener('touchend', ()=>{ if(recognition) recognition.stop(); voiceBtn.textContent='Hold to Talk'; });
+
+/* simple keyboard shortcuts when debugging */
+window.addEventListener('keydown', (e)=>{
+  if(e.key==='ArrowUp') handleDir('forward');
+  if(e.key==='ArrowDown') handleDir('backward');
+  if(e.key==='ArrowLeft') handleDir('left');
+  if(e.key==='ArrowRight') handleDir('right');
+  if(e.key===' ') handleDir('stop');
+});
+
+</script>
+</body>
+</html>
